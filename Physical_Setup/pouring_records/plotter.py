@@ -110,7 +110,7 @@ if __name__ == "__main__":
     from pathlib import Path
 
     folder = Path(__file__).parent
-    csv_file = folder / "pouring_Deg_90_Volume_40_5.csv"
+    csv_file = folder / "pouring_Deg_90_Volume_60fast4.csv"
     output_file = folder / f"{csv_file.stem}_graphs.png"
 
     plot_pouring_data(
