@@ -93,7 +93,7 @@ def read_load_cell(load_serial):
 
 def main():
     # Ask for the filename before opening either COM port.
-    title = input("Enter a title for the recording (example: Deg_80_Volume_40): ").strip()
+    title = input("Enter a title for the recording (example: D_90_V_60): ").strip()
     safe_title = re.sub(r"[^A-Za-z0-9_-]+", "_", title).strip("_")
     if not safe_title:
         safe_title = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -135,14 +135,14 @@ def main():
             except queue.Empty:
                 break
 
-        output_folder = Path(__file__).resolve().parent / "pouring_records"
+        output_folder = Path(__file__).resolve().parent / "h_17_v_40"
         output_folder.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_file = output_folder / f"pouring_{safe_title}.csv"
+        output_file = output_folder / f"{safe_title}.csv"
 
         # Do not overwrite an earlier recording that has the same title.
         if output_file.exists():
-            output_file = output_folder / f"pouring_{safe_title}_{timestamp}.csv"
+            output_file = output_folder / f"{safe_title}_{timestamp}.csv"
 
         start_time = time.monotonic()
         rows_saved = 0
