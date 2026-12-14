@@ -15,6 +15,44 @@ run_lock = threading.Lock()
 stop_request = threading.Event()
 state = {"running": False, "status": "Ready", "error": ""}
 active_recorder = None
+browser_stream = None
+browser_samples = {"imu": None, "load": None}
+
+
+def _browser_snapshot(stream):
+    with run_lock:
+        return dict(browser_samples) if browser_stream == stream else {"imu": None, "load": None}
+
+
+@app.post("/api/sensors")
+def sensors():
+    global browser_stream, browser_samples
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("stream"), str) or not 1 <= len(data["stream"]) <= 100:
+        return jsonify(error="Expected a browser sensor stream."), 400
+    updates = {}
+    try:
+        for device, fields in (("imu", ("angle_x_deg", "gx_deg_s")),
+                               ("load", ("weight_g", "pouring_rate_g_s"))):
+            if device not in data:
+                continue
+            sample = data[device]
+            if sample is None:
+                updates[device] = None
+            else:
+                age = number(sample["age_ms"], "Sample age", nonnegative=True) / 1000
+                updates[device] = (time.monotonic() - age,
+                                   {key: number(sample[key], key) for key in fields})
+    except (KeyError, TypeError, ValueError) as exc:
+        return jsonify(error=f"Invalid sensor reading: {exc}"), 400
+    with run_lock:
+        if state["running"] and state.get("sensor_stream") != data["stream"]:
+            return jsonify(error="Another recording owns the sensors."), 409
+        if browser_stream != data["stream"]:
+            browser_stream = data["stream"]
+            browser_samples = {"imu": None, "load": None}
+        browser_samples.update(updates)
+    return jsonify(ok=True)
 
 
 def _status(message):
@@ -23,6 +61,8 @@ def _status(message):
 
 
 def _wait(seconds, recorder):
+    if recorder.stop_event.is_set():
+        raise RuntimeError(recorder.error or "Recorder stopped unexpectedly.")
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if recorder.stop_event.is_set():
@@ -35,7 +75,8 @@ def _run(params):
     global active_recorder
     recorder = None
     try:
-        recorder = Recorder()
+        recorder = Recorder(sensor_source=(lambda: _browser_snapshot(params["sensor_stream"]))
+                            if params["sensor_mode"] == "bluetooth" else None)
         with run_lock:
             active_recorder = recorder
         label = re.sub(r"[^A-Za-z0-9_-]+", "_", params["name"]).strip("_")[:50] or "experiment"
@@ -44,12 +85,14 @@ def _run(params):
             f"{label}_h{params['height_cm']:g}_v{params['initial_volume_ml']:g}"
             f"_a{params['angle_deg']:g}_s{params['speed']:g}_{stamp}")
         folder.mkdir(parents=True, exist_ok=False)
-        metadata = dict(params, started_at=datetime.now().isoformat(),
+        metadata = dict(params, started_at=datetime.now().isoformat(), imu_axis="x",
                         degrees_per_e_unit=motor.DEGREES_PER_E_UNIT,
-                        ports={d: device_port(d) for d in ("motor", "imu", "load")})
+                        ports={d: device_port(d) for d in
+                               (("motor",) if params["sensor_mode"] == "bluetooth" else ("motor", "imu", "load"))})
         (folder / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         _status("Waiting for sensors")
         recorder.start(label, folder, cancel_event=stop_request)
+        _wait(0, recorder)
         if not stop_request.is_set():
             _status("Moving to target angle")
             recorder.set_angle_command(params["angle_deg"])
@@ -106,13 +149,24 @@ def start():
         return jsonify(error="Expected JSON experiment settings."), 400
     try:
         params = {"name": str(data.get("name", "experiment"))[:80]}
+        params["sensor_mode"] = data.get("sensor_mode", "serial")
+        if params["sensor_mode"] not in ("serial", "bluetooth"):
+            raise ValueError("Choose serial or bluetooth sensors.")
+        params["sensor_stream"] = data.get("sensor_stream") if params["sensor_mode"] == "bluetooth" else None
+        if params["sensor_mode"] == "bluetooth":
+            if not isinstance(params["sensor_stream"], str):
+                raise ValueError("Connect both Bluetooth sensors on this page first.")
+            samples = _browser_snapshot(params["sensor_stream"])
+            if any(s is None or time.monotonic() - s[0] > float(CONFIG["stale_after_s"])
+                   for s in samples.values()):
+                raise ValueError("Both Bluetooth sensors must be sending fresh readings before starting.")
         for key in ("height_cm", "initial_volume_ml", "angle_deg", "speed", "hold_seconds"):
             value = data.get(key, 5 if key == "hold_seconds" else None)
             params[key] = number(value, key, positive=key in ("height_cm", "angle_deg", "speed"),
                                  nonnegative=key in ("initial_volume_ml", "hold_seconds"))
         if params["angle_deg"] > 120:
             raise ValueError("Target angle cannot exceed 120 degrees.")
-        validate_ports("motor", "imu", "load")
+        validate_ports(*(("motor",) if params["sensor_mode"] == "bluetooth" else ("motor", "imu", "load")))
     except (TypeError, ValueError) as exc:
         return jsonify(error=str(exc)), 400
     with run_lock:
@@ -120,7 +174,7 @@ def start():
             return jsonify(error="An experiment is already running."), 409
         stop_request.clear()
         active_recorder = None
-        state.update(running=True, status="Starting", error="")
+        state.update(running=True, status="Starting", error="", sensor_stream=params["sensor_stream"])
         threading.Thread(target=_run, args=(params,), daemon=True).start()
     return jsonify(ok=True), 202
 

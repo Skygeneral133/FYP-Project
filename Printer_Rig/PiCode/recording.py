@@ -11,19 +11,21 @@ from settings import BASE_DIR, CONFIG, device_port, number, validate_ports
 
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 IMU_RE = re.compile(
-    rf"Angle Y:\s*({NUMBER})\s*\|\s*GY:\s*({NUMBER})\s*\|\s*"
+    rf"Angle X:\s*({NUMBER})\s*\|\s*GY:\s*({NUMBER})\s*\|\s*"
     rf"GX:\s*({NUMBER})\s*\|\s*GZ:\s*({NUMBER})\s*\|\s*"
-    rf"Acc Y:\s*({NUMBER})\s*\|\s*Acc mag:\s*({NUMBER})", re.I)
+    rf"Acc X:\s*({NUMBER})\s*\|\s*Acc mag:\s*({NUMBER})", re.I)
 LOAD_RE = re.compile(rf"Weight:\s*({NUMBER})\s*g\s*Pouring Rate:\s*({NUMBER})\s*g/s", re.I)
-IMU_FIELDS = ("angle_y_deg", "gy_deg_s", "gx_deg_s", "gz_deg_s", "acc_y", "acc_mag")
+IMU_FIELDS = ("angle_x_deg", "gy_deg_s", "gx_deg_s", "gz_deg_s", "acc_x", "acc_mag")
 LOAD_FIELDS = ("weight_g", "pouring_rate_g_s")
-COLUMNS = ("timestamp", "elapsed_s", *IMU_FIELDS, *LOAD_FIELDS,
+COLUMNS = ("timestamp", "elapsed_s", "angle_y_deg", "gy_deg_s", "gx_deg_s", "gz_deg_s",
+           "acc_y", "acc_mag", "angle_x_deg", "angle_z_deg", "acc_x", *LOAD_FIELDS,
            "imu_age_ms", "loadcell_age_ms", "motor_command",
            "motor_angle_command_deg", "motor_state", "motor_event")
 
 
 class Recorder:
-    def __init__(self):
+    def __init__(self, sensor_source=None):
+        self.sensor_source = sensor_source
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.ports = []
@@ -75,10 +77,11 @@ class Recorder:
 
     def start(self, title="experiment", output_dir=None, cancel_event=None):
         """Open sensors and wait for both formats before starting a CSV."""
-        validate_ports("motor", "imu", "load")
+        validate_ports(*(("motor",) if self.sensor_source else ("motor", "imu", "load")))
         ready_timeout = number(CONFIG["sensor_ready_timeout_s"], "Sensor timeout", positive=True)
         try:
-            for device, pattern, fields in (("imu", IMU_RE, IMU_FIELDS), ("load", LOAD_RE, LOAD_FIELDS)):
+            devices = () if self.sensor_source else (("imu", IMU_RE, IMU_FIELDS), ("load", LOAD_RE, LOAD_FIELDS))
+            for device, pattern, fields in devices:
                 port = serial.Serial(device_port(device), int(CONFIG[f"{device}_baud"]), timeout=0.2)
                 self.ports.append(port)
                 reader = threading.Thread(target=self._read, args=(port, device, pattern, fields), daemon=True)
@@ -86,6 +89,7 @@ class Recorder:
                 reader.start()
             deadline = time.monotonic() + ready_timeout
             while True:
+                self._refresh_sensors()
                 if cancel_event is not None and cancel_event.is_set():
                     raise InterruptedError("Run cancelled while waiting for sensors.")
                 with self.lock:
@@ -101,7 +105,8 @@ class Recorder:
                     details = []
                     with self.lock:
                         for device, sample in self.latest.items():
-                            label = f"{device.upper()} ({device_port(device)}, {CONFIG[f'{device}_baud']} baud)"
+                            label = (f"{device.upper()} (browser Bluetooth)" if self.sensor_source else
+                                     f"{device.upper()} ({device_port(device)}, {CONFIG[f'{device}_baud']} baud)")
                             if sample is not None and now - sample[0] <= self.stale_s:
                                 details.append(f"{label}: OK")
                             elif sample is not None:
@@ -109,8 +114,9 @@ class Recorder:
                             elif self.sensor_lines[device]:
                                 details.append(f"{label}: unrecognized data {self.sensor_lines[device]!r}")
                             else:
-                                details.append(f"{label}: no serial data received")
-                    raise TimeoutError("Sensor startup timed out. " + "; ".join(details) + ".")
+                                details.append(f"{label}: no data received")
+                    raise TimeoutError("Sensor startup timed out. " + "; ".join(details) +
+                                       ". USB IMU requires the X-axis sketch firmware/imu_x/imu_x.ino.")
                 time.sleep(0.05)
             folder = output_dir or BASE_DIR / "data"
             folder.mkdir(parents=True, exist_ok=True)
@@ -128,6 +134,12 @@ class Recorder:
             self.close()
             raise
 
+    def _refresh_sensors(self):
+        if self.sensor_source:
+            samples = self.sensor_source()
+            with self.lock:
+                self.latest = samples
+
     def _write(self):
         period = 1 / self.hz
         tick = self.start_time
@@ -135,10 +147,14 @@ class Recorder:
             with self.output.open("a", newline="", encoding="utf-8") as file:
                 writer = csv.DictWriter(file, fieldnames=COLUMNS)
                 while not self.stop_event.is_set():
+                    self._refresh_sensors()
                     now = time.monotonic()
                     with self.lock:
                         row = dict(self.motor)
                         samples = dict(self.latest)
+                    if self.sensor_source and any(sample is None or now - sample[0] > self.stale_s
+                                                  for sample in samples.values()):
+                        raise ValueError("Browser Bluetooth data stopped or became stale. Keep the sensor tab open.")
                     row.update(timestamp=datetime.now().isoformat(timespec="milliseconds"),
                                elapsed_s=f"{now - self.start_time:.3f}")
                     for device, age_key in (("imu", "imu_age_ms"), ("load", "loadcell_age_ms")):
@@ -165,8 +181,11 @@ class Recorder:
     def snapshot(self):
         with self.lock:
             elapsed = (self.end_time or time.monotonic()) - self.start_time if self.start_time else 0
+            now = time.monotonic()
+            sensors = {device: (dict(sample[1]) if sample and now - sample[0] <= self.stale_s else None)
+                       for device, sample in self.latest.items()}
             return {"elapsed_s": elapsed, "rows": self.rows,
-                    "error": self.error, "last_file": str(self.output or "")}
+                    "error": self.error, "last_file": str(self.output or ""), "sensors": sensors}
 
     def close(self):
         self.stop_event.set()

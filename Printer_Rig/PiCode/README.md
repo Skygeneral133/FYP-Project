@@ -120,6 +120,38 @@ without the Flask reloader. `web_pouring_recorder.py` in the original folder
 contained Markdown documentation rather than executable Python; this folder
 supplies an actual server for its dashboard.
 
+The dashboard now combines Bluetooth sensor monitoring and experiment recording.
+In Chrome or Edge on Windows, select **Browser Bluetooth**, click **Connect IMU**
+and choose `IMUArduino`, then click **Connect load cell** and choose
+`LoadCellArduino`. Reset the IMU angle and tare the load cell as needed before
+starting. You do not need to run `combined_imu_load.html` or a second HTTP server.
+Keep the dashboard tab open and active throughout the run. Only the motor needs
+a configured COM port in Bluetooth mode. Choose **USB serial** to use the original
+three-port recording workflow.
+
+Bluetooth uses the same service, data and command UUIDs as the standalone monitor.
+It expects `angleX,angularVelocityX` from the IMU and `weight,pouringRate` from the
+load cell, and sends `RESET` / `TARE` commands. Readings are forwarded to Flask in
+batches about every 100 ms; the CSV still samples at the configured rate (20 Hz by
+default). Age columns include time waiting in the browser before upload, but do
+not include transport latency or the sensor's internal delay. Bluetooth provides
+only X angle and X angular velocity, so Y/Z angle, GY, GZ and accelerometer columns
+stay blank.
+Upload `firmware/imu_x/imu_x.ino` to the IMU Arduino, then reconnect and reset at
+the starting orientation. This sketch calculates the X angle and transmits X angular velocity. The
+two-number BLE packet does not identify its axis: replace any Y/Z firmware
+before using the X dashboard. USB serial also requires this X-axis sketch and
+expects `Angle X` / `Acc X` lines; old Y-angle lines are rejected before motion.
+USB sensor readings appear on the dashboard while recording.
+The X sketch streams USB serial even when no Bluetooth device is connected.
+
+If Bluetooth readings become older than `stale_after_s`, the recorder reports an
+error and does not request further automatic motion. A motor move already sent
+may still complete. Closing or refreshing the tab loses its sensor connections;
+reconnect both sensors before another run. Reset, tare and connection controls
+are disabled during a run. Hardware pairing and actual motion must be checked
+with the rig; software checks do not establish calibration or physical position.
+
 The web run waits for fresh sensor readings, starts a CSV, moves E to the target,
 holds, returns E to zero and records one second of settling. Height and initial
 volume are recorded metadata; they do not position XYZ or dispense a set volume.
@@ -129,7 +161,7 @@ folder. Terminal CSVs go directly into `data/`.
 Both recorders preserve the original CSV columns and sensor formats:
 
 ```text
-Angle Y: 1 | GY: 2 | GX: 3 | GZ: 4 | Acc Y: 5 | Acc mag: 6
+Angle X: 1 | GY: 2 | GX: 3 | GZ: 4 | Acc X: 5 | Acc mag: 6
 Weight: 10 g Pouring Rate: 2 g/s
 ```
 
