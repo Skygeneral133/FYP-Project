@@ -10,11 +10,11 @@ BLEService imuService(SERVICE_UUID);
 BLEStringCharacteristic dataCharacteristic(CHARACTERISTIC_UUID, BLERead | BLENotify, 50); // IMU data reading characteristic
 BLEStringCharacteristic resetCharacteristic(RESET_UUID, BLEWrite, 20);  // Reset command characteristic
 
-float angleY = 0.0;
+float angleX = 0.0;
 float gyroBiasX = 0.0;
 float gyroBiasY = 0.0;
 float gyroBiasZ = 0.0;
-float accelZeroY = 0.0;
+float accelZeroX = 0.0;
 unsigned long previousTime = 0;
 
 const int NUM_CALIBRATION_SAMPLES = 300;
@@ -23,15 +23,15 @@ const float GYRO_DEADBAND = 0.10;
 // Complementary filter: Higher number = trust gyro more | Lower number = trust accelerometer more
 const float ALPHA = 0.98;
 
-// CALCULATE ACCELEROMETER Y ANGLE
-float getAccelAngleY() {
+// CALCULATE ACCELEROMETER X ANGLE
+float getAccelAngleX() {
   float ax, ay, az;
   while (!IMU.accelerationAvailable()) {
   }
   IMU.readAcceleration(ax, ay, az);
 
-  // Y axis rotation angle, 
-  float angle = atan2(-ax, az)* 180.0 / PI;
+  // X axis rotation angle, 
+  float angle = atan2(ay, az)* 180.0 / PI;
   return angle;
 }
 
@@ -82,16 +82,16 @@ void zeroAngle() {
   const int samples = 100;
   float total = 0.0;
   for (int i = 0; i < samples; i++) {
-    total += getAccelAngleY();
+    total += getAccelAngleX();
     delay(5);
   }
 
-  accelZeroY = total / samples;
-  angleY = 0.0;
+  accelZeroX = total / samples;
+  angleX = 0.0;
   previousTime = micros();
   
   Serial.print("Accelerometer zero reference: ");
-  Serial.print(accelZeroY, 2);
+  Serial.print(accelZeroX, 2);
   Serial.println(" deg");
 
   Serial.println("Angle reset to 0 deg.");
@@ -174,52 +174,52 @@ void loop() {
         float correctedGZ = gz - gyroBiasZ;
 
         // Gyro deadband: ignore small values to reduce noise
-        if (abs(correctedGY)< GYRO_DEADBAND) {
-          correctedGY = 0.0;
+        if (abs(correctedGX)< GYRO_DEADBAND) {
+          correctedGX = 0.0;
         }
 
-        // Gyro Y angle
-        float gyroAngleY = angleY + correctedGY * dt;
+        // Gyro X angle
+        float gyroAngleX = angleX + correctedGX * dt;
         
         // Read accelerometer
         float ax, ay, az;
         if (IMU.accelerationAvailable()) {
           IMU.readAcceleration(ax,ay,az);
           
-          // Y angle relative to starting position
-          float rawAccelY = atan2(-ax, az) * 180.0 / PI;
-          float accelAngleY = rawAccelY - accelZeroY;
+          // X angle relative to starting position
+          float rawAccelX = atan2(ay, az) * 180.0 / PI;
+          float accelAngleX = rawAccelX - accelZeroX;
           float accelMagnitude = sqrt(ax * ax + ay * ay + az * az);
 
-          // Determine if we're mostly rotating around Y axis
-          bool mostlyYRotation = abs(correctedGY) >= abs(correctedGX) && abs(correctedGY) >= abs(correctedGZ);
+          // Determine if we're mostly rotating around X axis
+          bool mostlyXRotation = abs(correctedGX) >= abs(correctedGY) && abs(correctedGX) >= abs(correctedGZ);
 
           // COMPLEMENTARY FILTER
           // Accelerometer is trusted only when:
           //
           // 1. acceleration is near gravity
-          // 2. we're mostly rotating around Y
+          // 2. we're mostly rotating around X
           //
-          // Otherwise keep gyro-Y estimate.
+          // Otherwise keep gyro-X estimate.
 
           bool accelValid = accelMagnitude > 0.85 && accelMagnitude < 1.15;
-          if (accelValid && ( mostlyYRotation || abs(correctedGY) < 1.0)
+          if (accelValid && ( mostlyXRotation || abs(correctedGX) < 1.0)
           ) {
-            angleY = ALPHA * gyroAngleY + (1.0 - ALPHA) * accelAngleY;
+            angleX = ALPHA * gyroAngleX + (1.0 - ALPHA) * accelAngleX;
           }
 
           else {
-            angleY = gyroAngleY;
+            angleX = gyroAngleX;
           }
 
           char data[50];
-          snprintf(data, sizeof(data), "%.2f,%.2f", angleY, correctedGY);
+          snprintf(data, sizeof(data), "%.2f,%.2f", angleX, correctedGX);
 
           dataCharacteristic.writeValue(data);
 
           // SERIAL DEBUGGING
-          Serial.print("Angle Y: ");
-          Serial.print(angleY, 2);
+          Serial.print("Angle X: ");
+          Serial.print(angleX, 2);
 
           Serial.print(" | GY: ");
           Serial.print(correctedGY, 2);
@@ -230,8 +230,8 @@ void loop() {
           Serial.print(" | GZ: ");
           Serial.print(correctedGZ, 2);
 
-          Serial.print(" | Acc Y: ");
-          Serial.print(accelAngleY, 2);
+          Serial.print(" | Acc X: ");
+          Serial.print(accelAngleX, 2);
 
           Serial.print(" | Acc mag: ");
           Serial.println(accelMagnitude, 3);
