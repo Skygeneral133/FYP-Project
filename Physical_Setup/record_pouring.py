@@ -25,10 +25,10 @@ import serial
 
 
 # Current Arduino connections
-IMU_PORT = "COM4"
+IMU_PORT = "COM7"
 IMU_BAUD = 9600
 
-LOAD_PORT = "COM3"
+LOAD_PORT = "COM8"
 LOAD_BAUD = 115200
 
 
@@ -135,7 +135,7 @@ def main():
             except queue.Empty:
                 break
 
-        output_folder = Path(__file__).resolve().parent / "h_17_v_40"
+        output_folder = Path(__file__).resolve().parent / "data"
         output_folder.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         output_file = output_folder / f"{safe_title}.csv"
