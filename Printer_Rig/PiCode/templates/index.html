@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pouring Experiment Recorder</title>
+  <style>
+    :root { color-scheme: light; --ink:#17212b; --muted:#617080; --line:#d8e0e8; --panel:#fff; --bg:#f3f6f9; --accent:#1769aa; --danger:#a52828; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; color:var(--ink); background:var(--bg); }
+    main { max-width:1000px; margin:0 auto; padding:24px 16px 40px; }
+    h1 { margin:0 0 6px; font-size:clamp(1.5rem,4vw,2.2rem); }
+    .sub { margin:0 0 20px; color:var(--muted); }
+    .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+    .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; box-shadow:0 2px 8px #14283a0a; }
+    .panel h2 { margin:0 0 14px; font-size:1.1rem; }
+    label { display:block; font-weight:650; margin:12px 0 5px; }
+    input { width:100%; border:1px solid #b9c6d2; border-radius:8px; padding:11px 12px; font:inherit; background:#fff; }
+    .help { color:var(--muted); font-size:.9rem; line-height:1.45; }
+    .buttons { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }
+    button { border:0; border-radius:9px; padding:12px 18px; font:inherit; font-weight:700; cursor:pointer; }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    .start { color:white; background:var(--accent); }
+    .stop { color:white; background:var(--danger); }
+    .status { margin-top:14px; padding:12px 14px; background:#edf3f8; border-radius:9px; overflow-wrap:anywhere; }
+    .status.error { background:#fff0f0; color:#8c1e1e; }
+    .stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:12px; }
+    .stat { border:1px solid var(--line); border-radius:10px; padding:12px; }
+    .stat span { display:block; color:var(--muted); font-size:.85rem; }
+    .stat strong { font-size:1.15rem; overflow-wrap:anywhere; }
+    .wide { grid-column:1/-1; }
+    @media (max-width:680px) { .grid { grid-template-columns:1fr; } .stats { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Pouring Experiment Recorder</h1>
+  <p class="sub">Enter the experiment settings, then Start. The recorder logs the sensors, moves to the target angle, holds, returns to 0°, and saves the CSV.</p>
+  <div class="grid">
+    <section class="panel">
+      <h2>Experiment settings</h2>
+      <label for="name">Experiment / sample name</label>
+      <input id="name" value="D" maxlength="80" placeholder="e.g. D">
+      <label for="height">Pouring height (cm)</label>
+      <input id="height" type="number" min="0.1" step="0.1" value="17" required>
+      <label for="volume">Initial volume in pouring beaker (mL)</label>
+      <input id="volume" type="number" min="0" step="1" value="60" required>
+      <label for="angle">Target pouring angle (degrees)</label>
+      <input id="angle" type="number" min="0.1" max="120" step="0.1" value="90" required>
+      <label for="speed">Motor speed (E-units/minute)</label>
+      <input id="speed" type="number" min="0.1" step="0.1" value="30" required>
+      <label for="hold">Hold at target angle (seconds)</label>
+      <input id="hold" type="number" min="0" step="0.5" value="{{ default_hold }}" placeholder="5">
+      <p class="help">If hold time is left blank, 5 seconds is used. The motor speed is passed to <code>move_e_to_angle(angle, speed)</code> function; it is not converted by this page.</p>
+      <div class="buttons">
+        <button id="start" class="start" onclick="startRun()">Start recording &amp; pour</button>
+        <button id="stop" class="stop" onclick="stopRun()" disabled>Stop / return to 0°</button>
+      </div>
+      <p class="help">Before starting: clear the mechanism, confirm the beaker is secure, and make sure the motor's zero reference has been set. Stop / return waits for the current move to finish; use the hardware emergency stop for immediate stopping. After a serial or recording error, the app does not command an automatic return.</p>
+    </section>
+    <section class="panel">
+      <h2>Recording status</h2>
+      <div id="status" class="status">Ready</div>
+      <div class="stats">
+        <div class="stat"><span>Elapsed</span><strong id="elapsed">0.000 s</strong></div>
+        <div class="stat"><span>CSV rows</span><strong id="rows">0</strong></div>
+        <div class="stat"><span>Recording state</span><strong id="running">Idle</strong></div>
+      </div>
+      <label>Saved CSV</label>
+      <div id="file" class="help">No file yet.</div>
+      <label>Last error</label>
+      <div id="error" class="help">None</div>
+      <p class="help">Files are saved under <code>local_python/data/</code> in a folder whose name includes the sample name, height, initial volume, target angle and speed. A <code>metadata.json</code> file is saved beside the CSV.</p>
+    </section>
+    <section class="panel wide">
+      <h2>What the run does</h2>
+      <ol>
+        <li>Opens the IMU and load-cell ports configured in <code>config.json</code>.</li>
+        <li>Waits for valid data, creates the output folder and starts the CSV.</li>
+        <li>Commands the E-axis to the target angle using your motor function.</li>
+        <li>Holds at the angle for the requested time (5 seconds by default).</li>
+        <li>Commands the E-axis to 0°, records a short settling period, then closes the file.</li>
+      </ol>
+      <p class="help">CSV sampling is about 20 Hz and uses the most recently received sensor readings. The age columns indicate how fresh each sensor reading is. This does not mean both sensors produce 20 new readings every second.</p>
+    </section>
+  </div>
+</main>
+<script>
+let pollTimer = null;
+function setBusy(busy) {
+  document.getElementById('start').disabled = busy;
+  document.getElementById('stop').disabled = !busy;
+}
+async function startRun() {
+  const holdInput = document.getElementById('hold').value.trim();
+  const payload = {
+    name: document.getElementById('name').value,
+    height_cm: document.getElementById('height').value,
+    initial_volume_ml: document.getElementById('volume').value,
+    angle_deg: document.getElementById('angle').value,
+    speed: document.getElementById('speed').value,
+    hold_seconds: holdInput === '' ? 5 : holdInput
+  };
+  for (const key of ['height_cm','initial_volume_ml','angle_deg','speed','hold_seconds']) {
+    payload[key] = Number(payload[key]);
+  }
+  if (!confirm(`Start recording and move to ${payload.angle_deg}° at speed ${payload.speed}, hold for ${payload.hold_seconds} s, then return to 0°?`)) return;
+  try {
+    const response = await fetch('/api/start', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not start.');
+    setBusy(true);
+    await refreshStatus();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+async function stopRun() {
+  if (!confirm('Request stop? The app will try to return the motor to 0°.')) return;
+  try {
+    const response = await fetch('/api/stop', {method:'POST'});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not stop.');
+    await refreshStatus();
+  } catch (err) { alert(err.message); }
+}
+async function refreshStatus() {
+  try {
+    const response = await fetch('/api/status');
+    const s = await response.json();
+    document.getElementById('status').textContent = s.status || 'Ready';
+    document.getElementById('status').classList.toggle('error', s.status === 'ERROR');
+    document.getElementById('elapsed').textContent = `${Number(s.elapsed_s || 0).toFixed(3)} s`;
+    document.getElementById('rows').textContent = s.rows || 0;
+    document.getElementById('running').textContent = s.running ? 'Running' : 'Idle';
+    document.getElementById('file').textContent = s.last_file || 'No file yet.';
+    document.getElementById('error').textContent = s.error || 'None';
+    setBusy(Boolean(s.running));
+  } catch (_) {}
+}
+refreshStatus();
+pollTimer = setInterval(refreshStatus, 700);
+</script>
+</body>
+</html>
